@@ -14,7 +14,7 @@
     },
     "smbd": {
       "path": "bin/samba4/smbd",
-      "sha256": "b5cd12ba731ab8c9a161e13d497441611180c690cab08f52b425d8d92d428cbb"
+      "sha256": "43a02ce15b863ad89449e30599d20d50f05b0f5ebeaf3a1515beb962abe43736"
     },
     "smbd-netbsd4le": {
       "path": "bin/samba4-netbsd4le/smbd",
