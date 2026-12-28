@@ -478,7 +478,10 @@
 # deferral, made callable from smb2_create.c), instead of reporting the handle
 # as missing. Deferring rather than sleeping keeps this smbd reading its
 # socket: a sleeping smbd lets its TCP window close, and macOS answers that
-# with short WRITEs (0072). FILE_NOT_AVAILABLE is only the internal "still
+# with short WRITEs (0072). Such a create sends its one STATUS_PENDING after 30
+# seconds, not at once: macOS sends no ECHO while it reconnects and gives up 35
+# seconds (45 with leases) after the last reply, so an early one left half of
+# the 90 seconds unused. FILE_NOT_AVAILABLE is only the internal "still
 # busy" signal: once the 90 seconds run out the client gets
 # OBJECT_NAME_NOT_FOUND, as upstream and MS-SMB2 3.3.5.9.12 give for an open
 # still attached to a session (macOS revokes the file on any reconnect error).
@@ -527,12 +530,17 @@
 # (0072's state is one per smbd; logged at startup).
 0072-smbd-short-write-desync.patch|refuse a short macOS WRITE, answer what follows, then end the connection
 # A Mac reconnecting names its lost session in the new session setup and
-# gives that request 60 seconds. Upstream answers only once the old session's
-# smbd has closed it, with no time limit, so an smbd that cannot run (a long
-# HFS close, a wait for a lock) kept the Mac from connecting at all. Wait at
-# most 50 seconds, then answer; 0024 then defers the durable reconnects that
-# follow until the old smbd releases the opens.
-0074-smbd-session-close-previous-timeout.patch|answer session setup after 50 seconds while the previous session still closes
+# gives that request 120 seconds. Upstream answers only once the old session's
+# smbd has closed it, and its idle check (deadtime_fn) meanwhile closes the new
+# connection after 60 seconds, as it has no share yet, so an smbd that cannot
+# run (a long HFS close, a wait for a lock) kept the Mac from connecting at all.
+# Spare the connection from that check until shortly after the answer, wait at
+# most 105 seconds, then answer; 0024 then defers the durable reconnects that
+# follow until the old smbd releases the opens. Answering earlier only moves
+# the Mac on to a tree connect with a 35 to 45 second limit, which needs the
+# same stalled disk. The late answer is logged only once it is sent, as the
+# log can be on that disk too.
+0074-smbd-session-close-previous-timeout.patch|answer session setup after 105 seconds while the previous session still closes
 
 # 7. Apple firmware coexistence.
 # Samba shares the disks with Apple's own servers and follows the firmware's
