@@ -182,10 +182,11 @@ class Samba4XBuildScriptTests(unittest.TestCase):
                        "#define TIME_FIXUP_CONSTANT_INT INT64_C(11644473600)\n"
                        "struct timespec nt_time_to_unix_timespec_raw(NTTIME nt)\n{\n"
                        "\tstruct timespec ts = { nt, 0 };\n\treturn ts;\n}\n")
-        # And 0072's short-WRITE check tc_short_write_test compiles.
+        # And 0072's short-WRITE check and 0090's repeats tc_short_write_test compiles.
         self.make_file(src_dir / "source3/smbd/smb2_server.c",
                        "#define smb2_len(buf) (0)\n\n#define TC_DESYNC_TICK_MS 250\n\n"
-                       "static bool tc_desync_end_now(void)\n{\n}\n")
+                       "static bool tc_desync_end_now(void)\n{\n}\n\n"
+                       "#define TC_INTERIM_REPEAT_SECS 30\n\nstatic bool tc_interim_repeats(void)\n{\n}\n")
         # And the growth-check callers tc_file_growth_test compiles.
         for filename, first, last in GROWTH_CALLERS:
             head = first + "\n};\n" if first != last else ""

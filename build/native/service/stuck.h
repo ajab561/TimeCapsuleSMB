@@ -103,6 +103,8 @@ struct tc_stall {
     long long last, gap, since; /* gap 0: no snapshot yet */
     int open;                   /* the stall last snapshotted goes on */
 };
+/* The longest wait there is now, in ms. */
+long long tc_stall_longest(const struct tc_stuck *stuck, long long now);
 enum tc_stall_change { TC_STALL_NONE, TC_STALL_SNAPSHOT, TC_STALL_OVER };
 /* Whether to log a snapshot now, or that the stall one was logged for is over
  * (state->since is when it began, in both cases). */

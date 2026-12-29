@@ -552,6 +552,17 @@
 # same stalled disk. The late answer is logged only once it is sent, as the
 # log can be on that disk too.
 0074-smbd-session-close-previous-timeout.patch|answer session setup after 105 seconds while the previous session still closes
+# macOS fails a request 120 seconds after sending it, or after the last
+# STATUS_PENDING it got for it. Upstream sends one, 500 microseconds in, so a
+# READ, WRITE or FLUSH that a stalled disk held for longer failed on the Mac
+# and ended the Time Machine backup, though it still finished on the disk (seen
+# on NetBSD 6: five WRITEs given up at 120 seconds, all done 10 to 13 seconds
+# later). Send another every 30 seconds while the I/O runs, for 10 minutes. No
+# reply is sent early, and these grant no credits. Only for clients that spoke
+# the AAPL extension (the flag 0045 adds), since MS-SMB2 does not say what a
+# second one does. No help when smbd itself waits for the disk, as in an open or
+# a close: it sends nothing then.
+0090-smbd-repeat-interim-response.patch|tell a Mac again every 30 seconds that a slow read, write or flush still runs
 
 # 7. Apple firmware coexistence.
 # Samba shares the disks with Apple's own servers and follows the firmware's

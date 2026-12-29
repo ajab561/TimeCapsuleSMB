@@ -1,0 +1,124 @@
+diff --git a/source3/smbd/globals.h b/source3/smbd/globals.h
+--- a/source3/smbd/globals.h
++++ b/source3/smbd/globals.h
+@@ -629,6 +629,8 @@ struct smbd_smb2_request {
+ 	/* Should we encrypt? */
+ 	bool do_encryption;
+ 	struct tevent_timer *async_te;
++	/* How often a further STATUS_PENDING was scheduled. */
++	uint8_t tc_interims;
+ 	bool compound_related;
+ 	NTSTATUS compound_create_err;
+ 
+diff --git a/source3/smbd/smb2_server.c b/source3/smbd/smb2_server.c
+--- a/source3/smbd/smb2_server.c
++++ b/source3/smbd/smb2_server.c
+@@ -2306,6 +2306,60 @@ static NTSTATUS smb2_get_new_nonce(struct smbXsrv_session *session,
+ 	return NT_STATUS_OK;
+ }
+ 
++/*
++ * macOS gives up on a request 120 seconds after sending it, or after the last
++ * STATUS_PENDING it got for it (SMB_SEND_WAIT_TIMO, smb_iod_recvall()), and an
++ * I/O that fails so ends a Time Machine backup, even if its reply arrives a
++ * moment later. Upstream sends one STATUS_PENDING, after 500 microseconds. A
++ * disk that stops for longer can still finish, so tell the client again while
++ * the I/O runs. The I/O itself is not touched: nothing is answered early.
++ *
++ * Every 30 seconds leaves room for three to be late. After 10 minutes stop, so
++ * that a request to a disk that never answers still fails, 2 minutes later.
++ *
++ * Only for I/O smbd hands to a helper, whose replies do not depend on another
++ * client, and only for clients that speak Apple's AAPL extension: MS-SMB2 does
++ * not say what a client makes of a second STATUS_PENDING.
++ */
++#define TC_INTERIM_REPEAT_SECS 30
++#define TC_INTERIM_REPEATS 20
++
++static bool tc_interim_repeats(uint16_t opcode, bool aapl_client,
++			       unsigned repeated)
++{
++	switch (opcode) {
++	case SMB2_OP_READ:
++	case SMB2_OP_WRITE:
++	case SMB2_OP_FLUSH:
++		return aapl_client && repeated < TC_INTERIM_REPEATS;
++	default:
++		return false;
++	}
++}
++
++/*
++ * Say so in the log once an I/O has outlived the 120 seconds, for one request
++ * a minute at most: a stall holds up many.
++ */
++static void tc_interim_log(const char *opcode, uint64_t mid, unsigned repeated)
++{
++	static time_t last;
++	time_t now;
++
++	if (repeated * TC_INTERIM_REPEAT_SECS != 120) {
++		return;
++	}
++	now = time_mono(NULL);
++	if (last != 0 && now - last < 60) {
++		return;
++	}
++	last = now;
++	DBG_ERR("tc_interim: %s mid %" PRIu64 " still runs after 120 s; the "
++		"client was told to keep waiting\n", opcode, mid);
++}
++
++static bool tc_desync_closing(void);
++
+ static void smbd_smb2_request_pending_timer(struct tevent_context *ev,
+ 					    struct tevent_timer *te,
+ 					    struct timeval current_time,
+@@ -2330,6 +2384,11 @@ static void smbd_smb2_request_pending_timer(struct tevent_context *ev,
+ 
+ 	TALLOC_FREE(req->async_te);
+ 
++	if (req->tc_interims != 0 && tc_desync_closing()) {
++		/* 0072 sent the FIN: nothing more can go out. */
++		return;
++	}
++
+ 	/* Ensure our final reply matches the interim one. */
+ 	inhdr = SMBD_SMB2_IN_HDR_PTR(req);
+ 	outhdr = SMBD_SMB2_OUT_HDR_PTR(req);
+@@ -2492,6 +2551,23 @@ static void smbd_smb2_request_pending_timer(struct tevent_context *ev,
+ 						 nt_errstr(status));
+ 		return;
+ 	}
++
++	tc_interim_log(smb2_opcode_name(SVAL(inhdr, SMB2_HDR_OPCODE)),
++		       message_id, req->tc_interims);
++	if (!tc_interim_repeats(SVAL(inhdr, SMB2_HDR_OPCODE),
++				req->sconn->client_resolves_symlinks,
++				req->tc_interims)) {
++		return;
++	}
++	/*
++	 * outhdr now has SMB2_HDR_FLAG_ASYNC, so the next one grants no
++	 * credits. The reply frees the timer. Without memory for it the
++	 * client waits as long as upstream's one interim response makes it.
++	 */
++	req->tc_interims += 1;
++	req->async_te = tevent_add_timer(ev, req,
++		timeval_current_ofs(TC_INTERIM_REPEAT_SECS, 0),
++		smbd_smb2_request_pending_timer, req);
+ }
+ 
+ static NTSTATUS smbd_smb2_request_process_cancel(struct smbd_smb2_request *req)
+@@ -5414,6 +5490,11 @@ static NTSTATUS smbd_smb2_io_handler(struct smbXsrv_connection *xconn,
+ 				     uint16_t fde_flags);
+ 
+ /* smbd wrote a reply to the socket. */
++static bool tc_desync_closing(void)
++{
++	return tc_desync.closing;
++}
++
+ static void tc_desync_replied(void)
+ {
+ 	if (tc_desync.te != NULL && !tc_desync.closing) {

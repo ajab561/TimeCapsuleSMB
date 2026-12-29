@@ -218,7 +218,11 @@ def test_staged_targets_compile_current_fixtures_and_preserve_existing_rules(tmp
     length = "#define smb2_len(buf) (PVAL(buf,3)|(PVAL(buf,2)<<8)|(PVAL(buf,1)<<16))"
     short_write = ("#define TC_DESYNC_TICK_MS 250\n\nenum tc_short_write {\n\tTC_WRITE_WHOLE,\n};\n\n"
                    "static bool tc_desync_end_now(void)\n{\n\tif (1) {\n\t\treturn 0;\n\t}\n\treturn 1;\n}")
+    # 0090's limits and choice of requests, which sit before them in the file.
+    repeats = ("#define TC_INTERIM_REPEAT_SECS 30\n\nstatic bool tc_interim_repeats(uint16_t opcode)\n{\n"
+               "\treturn true;\n}")
     (smbd / "smb2_server.c").write_text("static int before;\n" + length + "\n\nstatic int between;\n\n"
+                                        + repeats + "\n\nstatic void between_too(void)\n{\n}\n\n"
                                         + short_write + "\n\nstatic void after(void)\n{\n}\n")
     # 0074's limit sits above the state and callback; the prototype is not cut.
     setup_state = "struct smbd_smb2_session_setup_state {\n\tuint64_t id;\n};"
@@ -248,7 +252,8 @@ def test_staged_targets_compile_current_fixtures_and_preserve_existing_rules(tmp
         "static void smbd_smb2_session_setup_auth_return(struct tevent_req *req);", previous)) + "\n"
     assert (modules / "tc_deadtime.inc").read_text() == deadtime + "\n"
     assert (modules / "tc_create_interim.inc").read_text() == create_state + "\n\n" + interim + "\n"
-    assert (modules / "tc_short_write.inc").read_text() == length + "\n\n" + short_write + "\n"
+    assert (modules / "tc_short_write.inc").read_text() == (length + "\n\n" + short_write + "\n\n"
+                                                              + repeats + "\n")
     assert (modules / "tc_reparse_tag.inc").read_text() == tag + "\n"
     assert (modules / "tc_file_growth_callers.inc").read_text() == "\n\n".join(regions) + "\n"
     assert (modules / "tc_scavenger_hello.inc").read_text() == hello + "\n"

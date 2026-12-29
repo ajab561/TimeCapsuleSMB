@@ -542,6 +542,12 @@ pending, unread, still to feed, queued or half read, and nothing read or
 written for 500 ms, or the 60 s cap, whose budget against macOS's 120 s wait it
 checks.
 
+`interim` is patch 0090's: which requests get STATUS_PENDING again (a Mac's
+READ, WRITE and FLUSH, nobody else's), how long, and that several fit into the
+120 s macOS waits after each. To see them on the wire, stop smbd's aio_fork
+helpers (`kill -STOP`) during a WRITE from a client that sent AAPL: one every
+30 s, each granting 0 credits, and the WRITE succeeds after `kill -CONT`.
+
 The `short-write` cases of `durable_device.py` build what macOS sends;
 `cut_device.py` makes a real Mac send it. It mounts the share through a proxy on the Mac's
 127.0.0.1, runs dd writers into a sparse bundle there (`--direct` and `--small`
