@@ -1,7 +1,8 @@
 /* Patch 0072's short-WRITE check, frame walk, idle and end decisions, as compiled into
  * smbd: the runner extracts them from the patched smb2_server.c. A short
  * WRITE is built the way macOS sends one, its data cut off with the next
- * requests behind it; a correct client's WRITE must never be taken for one. */
+ * requests behind it; a correct client's WRITE must never be taken for one.
+ * Also which requests patch 0090 repeats STATUS_PENDING for. */
 #include "includes.h"
 #include "smbd/smbd.h"
 #include "smbd/globals.h"
@@ -566,6 +567,33 @@ static void case_feed_replace(void)
 	TALLOC_FREE(ctx);
 }
 
+/*
+ * A Mac's READ, WRITE and FLUSH are repeated for 10 minutes, well inside the
+ * 120 seconds macOS waits after each; nothing else is, and no other client's.
+ */
+static void case_interim(void)
+{
+	static const uint16_t io[] = { SMB2_OP_READ, SMB2_OP_WRITE, SMB2_OP_FLUSH };
+	uint16_t op;
+	unsigned n;
+	size_t i;
+
+	CHECK(TC_INTERIM_REPEAT_SECS * 3 < 120);
+	for (i = 0; i < ARRAY_SIZE(io); i++) {
+		for (n = 0; tc_interim_repeats(io[i], true, n); n++) {
+			CHECK(n < 1000);
+		}
+		CHECK(n * TC_INTERIM_REPEAT_SECS == 600);
+		CHECK(n <= UINT8_MAX); /* smbd_smb2_request.tc_interims */
+		CHECK(!tc_interim_repeats(io[i], false, 0));
+	}
+	for (op = 0; op <= SMB2_OP_BREAK; op++) {
+		bool is_io = op == SMB2_OP_READ || op == SMB2_OP_WRITE ||
+			     op == SMB2_OP_FLUSH;
+		CHECK(tc_interim_repeats(op, true, 0) == is_io);
+	}
+}
+
 int main(int argc, const char **argv)
 {
 	static const struct {
@@ -585,6 +613,7 @@ int main(int argc, const char **argv)
 		{ "cap", case_cap },
 		{ "read_idle", case_read_idle },
 		{ "feed_replace", case_feed_replace },
+		{ "interim", case_interim },
 	};
 	size_t i;
 

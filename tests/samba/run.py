@@ -84,9 +84,11 @@ FILE_GROWTH_CASES = ("unchecked", "stale_size", "fits", "exceeds", "boundary", "
 # Skipped where the build does not link it.
 FORK_REPAIR_CASES = ("kernel", "bounds", "registry", "regions", "read_after_repair", "nested", "fallback",
                      "free_then_fork", "stack_below", "stack_deep", "needscopy")
-# Patch 0072's check for a short macOS WRITE, its frame walk and end decision.
+# Patch 0072's check for a short macOS WRITE, its frame walk and end decision,
+# and which requests patch 0090 repeats STATUS_PENDING for.
 SHORT_WRITE_CASES = ("whole", "short", "several", "keepalive", "false_match", "ids_and_offset",
-                     "partial_tail", "end_now", "arriving", "compound", "cap", "read_idle", "feed_replace")
+                     "partial_tail", "end_now", "arriving", "compound", "cap", "read_idle", "feed_replace",
+                     "interim")
 SRVSVC_ENUM_CASES = ("options", "table")
 STORAGE_RELOAD_CASES = ("descriptors", "sentinels", "identity", "aio", "callbacks",
                         "root", "root_widen", "root_rename", "root_no_fds", "root_aio", "root_failed", "root_unchanged")
@@ -206,11 +208,13 @@ def stage(source: Path) -> None:
     head = "struct timespec nt_time_to_unix_timespec_raw("
     (modules / "tc_time_conversion.inc").write_text(epoch + "\n" + cut(time_source, head, head) + "\n")
     # Patch 0072's limits, short-WRITE check, frame walk and end decision,
-    # with the NBT length macro they use, for tc_short_write_test.
+    # with the NBT length macro they use, for tc_short_write_test, and 0090's
+    # limits and choice of requests.
     server = (source / "source3/smbd/smb2_server.c").read_text()
     length = next(line for line in server.splitlines() if line.startswith("#define smb2_len("))
     (modules / "tc_short_write.inc").write_text(
-        length + "\n\n" + cut(server, "#define TC_DESYNC_TICK_MS", "static bool tc_desync_end_now(") + "\n")
+        length + "\n\n" + cut(server, "#define TC_DESYNC_TICK_MS", "static bool tc_desync_end_now(") + "\n\n"
+        + cut(server, "#define TC_INTERIM_REPEAT_SECS", "static bool tc_interim_repeats(") + "\n")
     script.write_text(original + marker + (HERE / "targets.py").read_text())
 
 
