@@ -365,7 +365,7 @@ def manager(manager_tools):
     else:hosts.unlink(missing_ok=True)
     for name in ('claim-status','claim-counts','bad-mast','bad-name','bad-auth','name','slow-mast','no-listener','no-ipv6','diskd-absent','diskd-fail','record-acp','fail-claim','record-audit','record-fstat','smbd-hold','hold-activation',
                  'mounts-after-diskd','diskd-probe-hold','diskd-probe-ignore-term','diskd-reply','missing-rpc','probe-fail','stock-diskd',
-                 'diskd-lifetime','mast-hold','no-acpd',
+                 'diskd-lifetime','mast-hold','no-acpd','diskio','diskio.new',
                  'bufcache','bufcache.writes','bufcache.wakes','bufcache.tmp','bufcache.new','fork-fail','smbd-ignore-term',
                  'report-hold','report-exit','report-answer-exit','report-bogus','report-bogus-exit','report-partial-exit','report-short','report-invalid','titles','trace','rsync-no-ipv6','fstat-fails','smbd-no-ipv6-probes','connections','audit-fail','smbd-worker','smbd-corrupt','smbd-exit-status','rsync-exit-status','discovery-exit-status','disk-events','audit-hold'):
         (root/name).unlink(missing_ok=True)
@@ -404,7 +404,7 @@ def manager(manager_tools):
             stdin=subprocess.DEVNULL,stdout=log,stderr=log,start_new_session=True,
             env={**os.environ,'TC_TEST_ROOT':str(root),'TC_TEST_MOUNTS':str(root/'mounts'),
                  'TC_TEST_HOSTNAME':str(root/'hostname'),'TC_TEST_BUFCACHE':str(root/'bufcache'),
-                 'TC_TEST_KERN':str(root/'kern'),
+                 'TC_TEST_KERN':str(root/'kern'),'TC_TEST_DISKIO':str(root/'diskio'),
                  'TC_TEST_PROCS':str(root/'procs'),
                  # The established TCP connections the client count reads (inspect.h).
                  'TC_TEST_CONNECTIONS':str(root/'connections'),
@@ -4451,6 +4451,41 @@ def test_a_stall_logs_every_wait_once_and_its_end(manager):
     assert stderr(root).count('stall: blocked:')==1
     sleepers(root,*idle)
     until(root,lambda:re.search(r'stall: over after \d+ s',stderr(root)))
+
+
+def disk_counters(root,*rows):
+    """(NAME BUSY READS READ_BYTES WRITES WRITTEN_BYTES BUSY_MS STAMP_AGE_MS) per disk."""
+    (root/'diskio.new').write_text(''.join(' '.join(map(str,row))+'\n' for row in rows))
+    os.replace(root/'diskio.new',root/'diskio')
+
+
+def test_a_stall_logs_what_the_disk_did_since_it_began(manager):
+    root,start,events,wait,_,_=manager
+    disk_counters(root,('wd0',0,100,1<<20,500,8<<20,60000,5000),('dk2',0,100,1<<20,500,8<<20,60000,5000))
+    start();wait(started('smbd'))
+    time.sleep(1)
+    # One write reaches the disk, then the next never finishes.
+    disk_counters(root,('wd0',1,100,1<<20,501,(8<<20)+65536,60000,21000),('dk2',1,100,1<<20,501,(8<<20)+65536,60000,21000))
+    sleepers(root,(4242,4242,0,LSSLEEP,0,21,1500,'biowait','smbd'))
+    until(root,lambda:'stall: disk:' in stderr(root))
+    assert re.search(r'stall: disk: wd0 in \d+ s: read 0 \(0 KB\), wrote 1 \(64 KB\), busy 21 s, '
+                     r'1 in flight and none finished for 21 s\n',stderr(root))
+    # The end repeats it for the whole stall, still from before it began.
+    disk_counters(root,('wd0',0,102,(1<<20)+8192,511,(9<<20)+65536,82000,0))
+    sleepers(root)
+    until(root,lambda:'stall: over' in stderr(root) and stderr(root).count('stall: disk:')==2)
+    assert re.search(r'stall: disk: wd0 in \d+ s: read 2 \(8 KB\), wrote 11 \(1088 KB\), busy 22 s, idle for 0 s\n',
+                     stderr(root))
+    assert 'dk2' not in stderr(root)
+
+
+def test_unreadable_disk_counters_leave_the_rest_of_the_stall_log(manager):
+    root,start,events,wait,_,_=manager
+    start();wait(started('smbd'))
+    sleepers(root,(4242,4242,0,LSSLEEP,0,21,1500,'biowait','smbd'))
+    until(root,lambda:'stall: waiting:' in stderr(root))
+    assert stderr(root).count("cannot read the disks' transfer counters")==1
+    assert 'stall: disk:' not in stderr(root)
 
 
 def test_waiting_process_that_keeps_running_is_not_stuck(manager):

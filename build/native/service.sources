@@ -55,6 +55,7 @@ native/service/storage_schedule.c
 native/service/mast_schedule.c
 native/service/delivery.c
 native/service/manager.c
+native/service/diskio.c
 native/service/diskd.c
 native/service/acpd_reads.c
 native/service/procfacts.c

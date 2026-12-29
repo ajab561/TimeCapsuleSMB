@@ -215,7 +215,10 @@ than a disk takes to spin up and shorter than the 35 s a Mac gives a request,
 already logs a stall snapshot to `runtime.log`: the wait channel and seconds of
 every blocked process (`stall: blocked:`) and kernel thread (`stall: kernel:`),
 and what the other processes idle in (`stall: waiting:`), then `stall: over
-after N s`. The next snapshot waits 5 minutes, doubled each time up to an hour,
+after N s`. With both goes what each whole disk did since the stall began
+(`stall: disk:`, from the kernel's transfer counters, `hw.iostats`;
+`service/diskio.c`): a transfer in flight that never finishes is the disk or its
+driver, an idle disk is the kernel. The next snapshot waits 5 minutes, doubled each time up to an hour,
 so that a stall that never ends does not push its start out of the log. On
 NetBSD 4 none is logged during a buffer stall. When a disk MaSt lists has
 not mounted for 10 minutes and no other holds the Samba files, so Samba is

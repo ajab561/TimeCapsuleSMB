@@ -203,12 +203,17 @@ void tc_manager_title(char *out, size_t size, long long started_ms, int waiting,
     }
 }
 
-enum tc_stall_change tc_stall_step(struct tc_stall *s, const struct tc_stuck *stuck, long long now) {
+long long tc_stall_longest(const struct tc_stuck *stuck, long long now) {
     long long since = now;
     size_t i;
     for (i = 0; i < stuck->count; i++)
         if (stuck->entries[i].since < since)
             since = stuck->entries[i].since;
+    return now - since;
+}
+
+enum tc_stall_change tc_stall_step(struct tc_stall *s, const struct tc_stuck *stuck, long long now) {
+    long long since = now - tc_stall_longest(stuck, now);
     if (now - since < TC_STALL_MS) {
         if (!s->open)
             return TC_STALL_NONE;

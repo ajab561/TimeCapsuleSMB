@@ -10,6 +10,7 @@
 #include "../storage/settle.h"
 #include "acpd_reads.h"
 #include "bufstall.h"
+#include "diskio.h"
 #include "diskd.h"
 #include "procfacts.h"
 #include "stopper.h"
@@ -324,6 +325,8 @@ struct manager {
     /* Processes stuck in the kernel (stuck.h); process-local by design. */
     struct tc_stuck stuck;
     struct tc_stall stall;
+    struct tc_diskio disks_calm; /* before the present stall (diskio.h) */
+    int disks_unreadable;
     int stuck_truncated_logged;
     /* Heartbeat reasons not yet sent, oldest first, and the one handed to
      * telemetry (empty when the handed report, if any, is a buffer-stall
@@ -1822,22 +1825,39 @@ static void sample_stuck(struct manager *m, long long now) {
     if (count || stuck)
         set_manager_title(m);
 }
+/* What each disk did since the stall began (diskio.h). */
+static void log_disks(const struct manager *m, const struct tc_diskio *disks) {
+    char line[192];
+    size_t i;
+    for (i = 0; i < disks->count; i++)
+        if (tc_diskio_line(line, sizeof(line), &m->disks_calm, disks, i))
+            timestamped_fprintf(stderr, "manager: stall: disk: %s\n", line);
+}
 /* What everything waits for while something is stalled (stuck.h), to RAM only.
  * Host tests shorten the times with the stuck ones. */
 static void sample_stall(struct manager *m, long long now) {
     static const char *const names[] = {"blocked", "kernel", "waiting"};
     static const size_t sizes[] = {1024, 1280, 768};
     static char line[1280];
+    static struct tc_diskio disks;
     size_t i;
+    if (tc_diskio_read(&disks, now) && !m->disks_unreadable) {
+        timestamped_fprintf(stderr, "manager: cannot read the disks' transfer counters (%s); stall logs go "
+                                    "without them\n", strerror(errno));
+        m->disks_unreadable = 1;
+    }
     /* NetBSD 4's /mnt/Memory is MFS, whose writes need a buffer themselves:
      * leave a buffer shortage to its own recovery and its own log lines. */
     if (m->have_settings && m->settings.config.netbsd4 && m->bufstall.outcome != TC_BUFSTALL_NO_EPISODE)
         return;
     switch (tc_stall_step(&m->stall, &m->stuck, now)) {
     case TC_STALL_NONE:
+        if (tc_stall_longest(&m->stuck, now) < TC_DISKIO_CALM_MS)
+            m->disks_calm = disks;
         return;
     case TC_STALL_OVER:
         timestamped_fprintf(stderr, "manager: stall: over after %lld s\n", (now - m->stall.since) / 1000);
+        log_disks(m, &disks);
         return;
     case TC_STALL_SNAPSHOT:
         break;
@@ -1848,6 +1868,7 @@ static void sample_stall(struct manager *m, long long now) {
         tc_stall_line(line, sizes[i], &m->procs, (enum tc_stall_part)i);
         timestamped_fprintf(stderr, "manager: stall: %s: %s\n", names[i], *line ? line : "none");
     }
+    log_disks(m, &disks);
 }
 /* Detection, the raise, the wake and the restore are system calls in this
  * process: none of them forks, so they work with a full process table. They
