@@ -147,9 +147,6 @@ class Samba4XBuildScriptTests(unittest.TestCase):
         self.make_file(src_dir / "source3/smbd/smb2_create.c",
                        "struct smbd_smb2_create_state {\n};\n\n#define TC_LIVE_RECONNECT_INTERIM_USEC 1\n\n"
                        "static uint32_t tc_create_interim_usec(struct tevent_req *req)\n{\n}\n")
-        # Which durable opens outlive their connection.
-        self.make_file(src_dir / "source3/smbd/durable.c",
-                       "struct durable_disconnect_state {\n};\n\nstatic void default_durable_disconnect_fn(void)\n{\n}\n")
         # A login's wait for the session it names, and the idle check beside it.
         self.make_file(src_dir / "source3/smbd/smb2_sesssetup.c",
                        "struct smbd_smb2_session_setup_state {\n};\n\n"
@@ -184,11 +181,14 @@ class Samba4XBuildScriptTests(unittest.TestCase):
                        "#define TIME_FIXUP_CONSTANT_INT INT64_C(11644473600)\n"
                        "struct timespec nt_time_to_unix_timespec_raw(NTTIME nt)\n{\n"
                        "\tstruct timespec ts = { nt, 0 };\n\treturn ts;\n}\n")
-        # And 0072's short-WRITE check and 0090's repeats tc_short_write_test compiles.
+        # And 0072's short-WRITE check and 0091's repeats and 0092's credits that
+        # tc_short_write_test compiles.
         self.make_file(src_dir / "source3/smbd/smb2_server.c",
                        "#define smb2_len(buf) (0)\n\n#define TC_DESYNC_TICK_MS 250\n\n"
                        "static bool tc_desync_end_now(void)\n{\n}\n\n"
-                       "#define TC_INTERIM_REPEAT_SECS 30\n\nstatic bool tc_interim_repeats(void)\n{\n}\n")
+                       "#define TC_INTERIM_REPEAT_SECS 30\n\nstatic bool tc_interim_repeats(void)\n{\n}\n\n"
+                       "static void smb2_set_operation_credit(void)\n{\n}\n\n"
+                       "#define TC_SPARE_CREDIT_SECS 20\n\nstatic uint16_t tc_spare_credit(void)\n{\n}\n")
         # And the growth-check callers tc_file_growth_test compiles.
         for filename, first, last in GROWTH_CALLERS:
             head = first + "\n};\n" if first != last else ""

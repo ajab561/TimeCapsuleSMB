@@ -146,7 +146,7 @@ diff --git a/source3/smbd/files.c b/source3/smbd/files.c
 diff --git a/source3/smbd/globals.h b/source3/smbd/globals.h
 --- a/source3/smbd/globals.h
 +++ b/source3/smbd/globals.h
-@@ -826,6 +826,13 @@ struct smbd_server_connection {
+@@ -828,6 +828,13 @@ struct smbd_server_connection {
  
  	struct notify_mid_map *notify_mid_maps;
  

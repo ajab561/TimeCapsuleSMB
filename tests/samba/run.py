@@ -32,7 +32,7 @@ AIO_CASES = (
     "pwrite_error", "append_error", "fsync_error",
     "sync_read", "sync_read_error", "sync_pwrite", "sync_pwrite_error",
     "sync_append", "sync_append_error", "sync_fsync", "sync_fsync_error",
-    "queue", "cancel_queued", "cancel_active", "queued_fork_failure", "fsync_past_bound",
+    "queue", "cancel_queued", "cancel_active", "queued_fork_failure", "fsync_past_bound", "queue_bytes",
     "fork_failure_waits",
     "queue+fast_reply", "cancel_queued+fast_reply", "cancel_active+fast_reply", "queued_fork_failure+fast_reply",
     "teardown", "orphan_error",
@@ -47,13 +47,14 @@ DURABLE_CASES = (
     "rename_case_sensitive", "rename_case_sensitive_match", "rename_unicode", "rename_emoji",
     "rename_message", "rename_message_other_share", "rename_message_chdir_failure", "rename_case_only",
     "rename_message_reused_path", "rename_stat_failure",
-    "create_interim", "disconnect_exclusive",
+    "create_interim",
     "scavenger_hello_sent", "scavenger_hello_exited", "scavenger_hello_half", "scavenger_hello_silent",
     "rescan_dead_owners", "rescan_nothing_dead", "cleanup_dead_owner", "cleanup_live_owner",
     "cleanup_file_id", "cleanup_zero_file_id",
     "brlock_reconnect", "brlock_reconnect_dropped", "brlock_reconnect_foreign",
     "brlock_reconnect_foreign_first",
     "login_waits", "login_released", "login_client_gone", "login_without_timer", "login_idle",
+    "disconnect_leases",
 )
 
 STREAM_CASES = ("hfs_windows_boundary", "charset_types", "root_delete", "nested_delete", "extent_delete", "missing_primary",
@@ -85,10 +86,10 @@ FILE_GROWTH_CASES = ("unchecked", "stale_size", "fits", "exceeds", "boundary", "
 FORK_REPAIR_CASES = ("kernel", "bounds", "registry", "regions", "read_after_repair", "nested", "fallback",
                      "free_then_fork", "stack_below", "stack_deep", "needscopy")
 # Patch 0072's check for a short macOS WRITE, its frame walk and end decision,
-# and which requests patch 0090 repeats STATUS_PENDING for.
+# which requests patch 0091 repeats STATUS_PENDING for, and the credits 0092 holds.
 SHORT_WRITE_CASES = ("whole", "short", "several", "keepalive", "false_match", "ids_and_offset",
                      "partial_tail", "end_now", "arriving", "compound", "cap", "read_idle", "feed_replace",
-                     "interim")
+                     "interim", "held_credits")
 SRVSVC_ENUM_CASES = ("options", "table")
 STORAGE_RELOAD_CASES = ("descriptors", "sentinels", "identity", "aio", "callbacks",
                         "root", "root_widen", "root_rename", "root_no_fds", "root_aio", "root_failed", "root_unchanged")
@@ -144,10 +145,6 @@ def stage(source: Path) -> None:
     (modules / "tc_create_interim.inc").write_text(
         create[start:create.index("\n};", start) + 3] + "\n\n"
         + cut(create, "#define TC_LIVE_RECONNECT_INTERIM_USEC", "static uint32_t tc_create_interim_usec(") + "\n")
-    # Which durable opens outlive their connection (patch 0091).
-    durable = (source / "source3/smbd/durable.c").read_text()
-    (modules / "tc_durable_disconnect.inc").write_text(
-        cut(durable, "struct durable_disconnect_state {", "static void default_durable_disconnect_fn(") + "\n")
     # The smbd parent's wait for a scavenger's hello, with its timeout, for
     # tc_durable_reconnect_test (patch 0075).
     scavenger = (source / "source3/smbd/scavenger.c").read_text()
@@ -206,13 +203,15 @@ def stage(source: Path) -> None:
     head = "struct timespec nt_time_to_unix_timespec_raw("
     (modules / "tc_time_conversion.inc").write_text(epoch + "\n" + cut(time_source, head, head) + "\n")
     # Patch 0072's limits, short-WRITE check, frame walk and end decision,
-    # with the NBT length macro they use, for tc_short_write_test, and 0090's
-    # limits and choice of requests.
+    # with the NBT length macro they use, for tc_short_write_test, 0091's
+    # limits and choice of requests, and how 0092 grants a Mac's credits.
     server = (source / "source3/smbd/smb2_server.c").read_text()
     length = next(line for line in server.splitlines() if line.startswith("#define smb2_len("))
     (modules / "tc_short_write.inc").write_text(
         length + "\n\n" + cut(server, "#define TC_DESYNC_TICK_MS", "static bool tc_desync_end_now(") + "\n\n"
-        + cut(server, "#define TC_INTERIM_REPEAT_SECS", "static bool tc_interim_repeats(") + "\n")
+        + cut(server, "#define TC_INTERIM_REPEAT_SECS", "static bool tc_interim_repeats(") + "\n\n"
+        + cut(server, "static void smb2_set_operation_credit(", "static void smb2_set_operation_credit(") + "\n\n"
+        + cut(server, "#define TC_SPARE_CREDIT_SECS", "static uint16_t tc_spare_credit(") + "\n")
     script.write_text(original + marker + (HERE / "targets.py").read_text())
 
 

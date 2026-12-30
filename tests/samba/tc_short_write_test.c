@@ -2,7 +2,8 @@
  * smbd: the runner extracts them from the patched smb2_server.c. A short
  * WRITE is built the way macOS sends one, its data cut off with the next
  * requests behind it; a correct client's WRITE must never be taken for one.
- * Also which requests patch 0090 repeats STATUS_PENDING for. */
+ * Also which requests patch 0091 repeats STATUS_PENDING for, and how patch
+ * 0092 grants a Mac's credits. */
 #include "includes.h"
 #include "smbd/smbd.h"
 #include "smbd/globals.h"
@@ -594,6 +595,102 @@ static void case_interim(void)
 	}
 }
 
+#define MAX_CREDITS 256	/* "smb2 max credits" in smb.conf */
+
+/* A client sends one request: false if it lacks the credits. */
+static bool client_sends(struct smbXsrv_connection *conn, uint16_t charge)
+{
+	if (conn->smb2.credits.granted < charge) return false;
+	conn->smb2.credits.granted -= charge;
+	conn->smb2.credits.seq_low += charge;
+	conn->smb2.credits.seq_range -= charge;
+	return true;
+}
+
+/* smbd's reply to it; returns the credits the client reads there. */
+static uint16_t smbd_replies(struct smbXsrv_connection *conn, uint16_t opcode,
+			     uint16_t charge, bool async, bool held)
+{
+	uint8_t in[SMB2_HDR_BODY], out[SMB2_HDR_BODY];
+	struct iovec in_vector = { in, sizeof(in) }, out_vector = { out, sizeof(out) };
+
+	header(in, opcode, 0, SESSION, charge);
+	SSVAL(in, SMB2_HDR_CREDIT, 256);	/* macOS: kCREDIT_REQUEST_AMT */
+	header(out, opcode, 0, SESSION, charge);
+	SIVAL(out, SMB2_HDR_FLAGS, async ? SMB2_HDR_FLAG_ASYNC : 0);
+	smb2_set_operation_credit(conn, &in_vector, &out_vector, held);
+	return SVAL(out, SMB2_HDR_CREDIT);
+}
+
+/*
+ * A Mac's reads and writes get their credits back with the final reply only,
+ * so what waits for a disk that is stuck stops at the credit limit, and all of
+ * them come back afterwards. A client that has none left gets a spare one in
+ * time for macOS's 60 seconds, without passing the limit by more than those.
+ */
+static void case_held_credits(void)
+{
+	static const uint16_t charges[] = { 1, 8, 16 };
+	uint16_t op, spare;
+	size_t i;
+
+	for (op = 0; op <= SMB2_OP_BREAK; op++) {
+		CHECK(tc_holds_credits(op, true) ==
+		      (op == SMB2_OP_READ || op == SMB2_OP_WRITE));
+		CHECK(!tc_holds_credits(op, false));
+	}
+	for (i = 0; i < ARRAY_SIZE(charges); i++) {
+		struct smbXsrv_connection conn = {0};
+		unsigned waiting = 0, sent = 0;
+
+		conn.smb2.credits.multicredit = true;
+		conn.smb2.credits.max = MAX_CREDITS;
+		conn.smb2.credits.granted = conn.smb2.credits.seq_range = 1;
+		conn.smb2.credits.seq_low = 1;
+		/* As upstream: a reply sent at once, or the one interim of a
+		 * request that is not held, returns credits; its final not. */
+		CHECK(client_sends(&conn, 1));
+		CHECK(smbd_replies(&conn, SMB2_OP_FLUSH, 1, false, false) == MAX_CREDITS);
+		CHECK(smbd_replies(&conn, SMB2_OP_FLUSH, 1, true, false) == 0);
+
+		while (client_sends(&conn, charges[i])) {
+			waiting += charges[i];
+			sent++;
+			CHECK(waiting <= MAX_CREDITS);
+		}
+		CHECK(waiting == MAX_CREDITS && conn.smb2.credits.granted == 0);
+		for (; sent > 0; sent--) {
+			smbd_replies(&conn, SMB2_OP_WRITE, charges[i], true, true);
+			CHECK(conn.smb2.credits.granted <= MAX_CREDITS);
+		}
+		CHECK(conn.smb2.credits.granted == MAX_CREDITS);
+		CHECK(conn.smb2.credits.seq_range == MAX_CREDITS);
+	}
+	/* Repeated STATUS_PENDINGs of many requests: one credit between them. */
+	{
+		struct smbXsrv_connection conn = {0};
+		time_t now, last = 0;
+		unsigned total = 0;
+
+		conn.smb2.credits.max = MAX_CREDITS;
+		for (now = 1000; now < 1000 + 600; now++) {
+			spare = tc_spare_credit(&conn, now);
+			CHECK(spare <= 1);
+			if (spare == 0) continue;
+			CHECK(last == 0 || now - last == TC_SPARE_CREDIT_SECS);
+			last = now;
+			total++;
+		}
+		CHECK(total == conn.smb2.credits.granted && total == conn.smb2.credits.seq_range);
+		/* With the other half minute until the next repeat, within 60 s. */
+		CHECK(TC_SPARE_CREDIT_SECS <= TC_INTERIM_REPEAT_SECS);
+		/* tc_aio_fork_test's queue_bytes allows for this many. */
+		CHECK(total <= 30);
+		conn.smb2.credits.seq_range = MAX_CREDITS;
+		CHECK(tc_spare_credit(&conn, now + 1000) == 0);
+	}
+}
+
 int main(int argc, const char **argv)
 {
 	static const struct {
@@ -614,6 +711,7 @@ int main(int argc, const char **argv)
 		{ "read_idle", case_read_idle },
 		{ "feed_replace", case_feed_replace },
 		{ "interim", case_interim },
+		{ "held_credits", case_held_credits },
 	};
 	size_t i;
 

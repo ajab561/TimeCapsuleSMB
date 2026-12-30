@@ -97,7 +97,8 @@ smbd never lets go, beside smbd's 60-second idle check. Each kind of client must
 get its STATUS_PENDINGs and its answer within its own limits, and wait as long
 as those allow; the wait must also end with the old session, with the client, and
 when there is no memory for its timer. `stall_clients.py` and
-`durable_device.py` check the same with real processes.
+`durable_device.py` check the same with real processes. `disconnect_leases` runs
+durable.c's own check of which opens outlive a lost connection (0090).
 
 Storage reload cases compile the production connection code and the unchanged
 parent/worker callback bodies from the source being built. They check revoked
@@ -505,14 +506,17 @@ the lease break reaches the holder, the holder resets its connection, and its
 open becomes a disconnected durable one while the lease is still breaking. The
 waiting open must then be granted within 15 s; before patch 0078 it waited out
 its 70 s timeout (smbtorture's `smb2.durable-open.open2-lease` when the open
-won that race).
-`lease:refused-open` holds a file open as Time Machine holds its sparsebundle's
-`lock` file, sharing nothing; a second client's refused open breaks the lease's
-handle caching, and the holder must still reconnect after a reset (patch 0091).
-Once the second client gets the file while the holder is gone, the holder's
-reconnect must be refused. The
+won that race). The `refused:` cases have a second client's open of a held file
+refused, which costs the holder its lease's handle caching, and then reset the
+holder's connection (patch 0090). `refused:exclusive` holds the file as macOS
+does with O_EXLOCK, which is how Time Machine holds a sparsebundle's `lock`
+file, and `refused:shared` as it does with O_SHLOCK: both still have write
+caching and must get their open back. `refused:read-caching` has none left, and
+its open must be gone. Once the second client opens the file while the holder is
+away, the holder's reconnect must be refused. The
 macOS case stops the smbd serving a mount for `--stall` seconds (default 60; 0 skips it) while a write is pending
-and checks that the Mac's reconnect keeps the handle and its data. It works in a
+and checks that the Mac's reconnect keeps the handle and its data, and also a file
+locked with O_EXLOCK that another client was refused meanwhile (patch 0090). It works in a
 `__tc_durable_test__` folder and removes it at the end.
 
 The durable `rename:` cases negotiate AAPL, keep a band open through a parent
@@ -559,11 +563,18 @@ pending, unread, still to feed, queued or half read, and nothing read or
 written for 500 ms, or the 60 s cap, whose budget against macOS's 120 s wait it
 checks.
 
-`interim` is patch 0090's: which requests get STATUS_PENDING again (a Mac's
+`interim` is patch 0091's: which requests get STATUS_PENDING again (a Mac's
 READ, WRITE and FLUSH, nobody else's), how long, and that several fit into the
 120 s macOS waits after each. To see them on the wire, stop smbd's aio_fork
 helpers (`kill -STOP`) during a WRITE from a client that sent AAPL: one every
-30 s, each granting 0 credits, and the WRITE succeeds after `kill -CONT`.
+30 s, granting no credits but a spare one at most every 20 s, and the WRITE
+succeeds after `kill -CONT` and returns its credits then.
+
+`held_credits` is patch 0092's: a Mac's reads and writes return their credits
+with the final reply, so that what waits stops at `smb2 max credits`, whatever
+size each is; all of them come back, and no other client or request is treated
+so. `tc_aio_fork_test`'s `queue_bytes` checks that aio_fork's queue holds all a
+Mac can have waiting and is bounded by size past that.
 
 The `short-write` cases of `durable_device.py` build what macOS sends;
 `cut_device.py` makes a real Mac send it. It mounts the share through a proxy on the Mac's
@@ -780,8 +791,9 @@ after any change to rsync's staging, once
 with the disk-root option on and once off (set live, as AGENTS.md
 describes).
 
-`stall_clients.py` needs no device. It answers what each kind of client does
-when the disk under smbd stops answering: the old smbd stays blocked in it with
+`stall_clients.py` needs no device, but Docker 27 or newer with IPv6 not turned
+off in its settings, as each case makes an IPv6 network. It answers what each
+kind of client does when the disk under smbd stops answering: the old smbd stays blocked in it with
 the client's files open, and the client's next login has to wait for that smbd.
 A Linux build of the patched smbd (`tests.samba.run smbd`, built first unless
 `--smbd` names one) serves a share in a Docker container of its own per case,
@@ -793,7 +805,9 @@ mount only writes and looks a file up: macOS gives such a mount up, whatever the
 server does, when a request it cannot repeat was in flight. No old Mac or
 Windows PC is involved: for those a login is played and its answers are held
 against their published limits (`RULES`), so a pass there means the server
-stayed inside the limits, not that such a client was seen to work.
+stayed inside the limits, not that such a client was seen to work. Two of those,
+Windows 10 and an old Mac, reach smbd over IPv6, and all other clients over IPv4.
+A case of those two fails if it did not get to smbd over IPv6.
 
 Last, the disk stops for good (`--dead`, 11 minutes; also part of a run without
 options). Only played clients meet that: each login must be answered at the time
@@ -802,7 +816,9 @@ for Linux, 100 for an old Mac and 50 for Windows 8.1, and the clients that are
 still there must then get to a share on another disk. They ask for that share
 only. A real Linux client with both shares mounted asks for the stuck one too,
 which holds up its new smbd, and gets neither back. A case that cannot start its
-server is a failure.
+server is a failure. In the same round, `gone` hangs up while its login waits. Its
+smbd must wait on, and once the disk is back and the old session closes it must
+end within 10 s, well before the login's first 50-second look at its client.
 
 ```sh
 .venv/bin/python -m tests.samba.stall_clients

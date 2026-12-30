@@ -219,11 +219,16 @@ def test_staged_targets_compile_current_fixtures_and_preserve_existing_rules(tmp
     length = "#define smb2_len(buf) (PVAL(buf,3)|(PVAL(buf,2)<<8)|(PVAL(buf,1)<<16))"
     short_write = ("#define TC_DESYNC_TICK_MS 250\n\nenum tc_short_write {\n\tTC_WRITE_WHOLE,\n};\n\n"
                    "static bool tc_desync_end_now(void)\n{\n\tif (1) {\n\t\treturn 0;\n\t}\n\treturn 1;\n}")
-    # 0090's limits and choice of requests, which sit before them in the file.
+    # 0091's limits and choice of requests, which sit before them in the file,
+    # and 0092's credits, on both sides of those.
     repeats = ("#define TC_INTERIM_REPEAT_SECS 30\n\nstatic bool tc_interim_repeats(uint16_t opcode)\n{\n"
                "\treturn true;\n}")
+    grant = "static void smb2_set_operation_credit(bool held)\n{\n\tif (held) {\n\t\treturn;\n\t}\n}"
+    spare = ("#define TC_SPARE_CREDIT_SECS 20\n\nstatic bool tc_holds_credits(void)\n{\n\treturn true;\n}\n\n"
+             "static uint16_t tc_spare_credit(void)\n{\n\treturn 1;\n}")
     (smbd / "smb2_server.c").write_text("static int before;\n" + length + "\n\nstatic int between;\n\n"
-                                        + repeats + "\n\nstatic void between_too(void)\n{\n}\n\n"
+                                        + grant + "\n\nstatic int then;\n\n"
+                                        + repeats + "\n\n" + spare + "\n\nstatic void between_too(void)\n{\n}\n\n"
                                         + short_write + "\n\nstatic void after(void)\n{\n}\n")
     create_state = "struct smbd_smb2_create_state {\n\tbool tc_live_reconnect;\n};"
     interim = ("#define TC_LIVE_RECONNECT_INTERIM_USEC (30 * 1000 * 1000)\n\n"
@@ -231,9 +236,6 @@ def test_staged_targets_compile_current_fixtures_and_preserve_existing_rules(tmp
     (smbd / "smb2_create.c").write_text(
         "static uint32_t tc_create_interim_usec(struct tevent_req *req);\n\n" + create_state
         + "\n\nstatic int between;\n\n" + interim + "\n\nstatic void after(void)\n{\n}\n")
-    disconnect = ("struct durable_disconnect_state {\n\tNTSTATUS status;\n};\n\n"
-                  "static void default_durable_disconnect_fn(struct share_mode_lock *lck)\n{\n\tif (1) {\n\t\treturn;\n\t}\n}")
-    (smbd / "durable.c").write_text("static int before;\n\n" + disconnect + "\n\nstatic void after(void)\n{\n}\n")
     # 0074's wait runs from its tick length to the answer, whose prototype comes
     # first; the state it keeps sits far above, before the unrelated send.
     login_state = ("struct smbd_smb2_session_setup_state {\n\tunsigned previous_ticks;\n};\n\n"
@@ -252,10 +254,9 @@ def test_staged_targets_compile_current_fixtures_and_preserve_existing_rules(tmp
     run.stage(tmp_path)
     assert (modules / "tc_login_wait.inc").read_text() == login_state + login_wait + "\n"
     assert (modules / "tc_deadtime.inc").read_text() == idle_check + "\n"
-    assert (modules / "tc_durable_disconnect.inc").read_text() == disconnect + "\n"
     assert (modules / "tc_create_interim.inc").read_text() == create_state + "\n\n" + interim + "\n"
     assert (modules / "tc_short_write.inc").read_text() == (length + "\n\n" + short_write + "\n\n"
-                                                              + repeats + "\n")
+                                                              + repeats + "\n\n" + grant + "\n\n" + spare + "\n")
     assert (modules / "tc_reparse_tag.inc").read_text() == tag + "\n"
     assert (modules / "tc_file_growth_callers.inc").read_text() == "\n\n".join(regions) + "\n"
     assert (modules / "tc_scavenger_hello.inc").read_text() == hello + "\n"

@@ -54,6 +54,9 @@ def test_default_config_preserves_the_working_shell_settings(renderer, args):
     assert global_["deadtime"] == "720" and global_["smb3 directory leases"] == "no"
     assert global_.getint("max smbd processes") == 12
     assert global_["aio read size"] == global_["aio write size"] == "1"
+    # What a Mac may have waiting (Samba patch 0092): the sizes aio_fork's queue
+    # is made for, and more than the 8 MiB plus 32 credits macOS wants.
+    assert global_["smb2 max credits"] == "256"
     # smbd asks the kernel for the free space: a script would hold up the client
     # for several processes, on a Mac after every create, delete or flush.
     assert "dfree command" not in global_

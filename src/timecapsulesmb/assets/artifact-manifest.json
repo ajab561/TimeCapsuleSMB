@@ -14,7 +14,7 @@
     },
     "smbd": {
       "path": "bin/samba4/smbd",
-      "sha256": "f2440917f26e801036f1b87d7da356f5a950273b9aebb5a6fcb068a63d4535b9"
+      "sha256": "25628cf7d1d9906a6c9e6a8ec7b0480bc2d093d34ead10cc04ce96d49bb3cc6a"
     },
     "smbd-netbsd4le": {
       "path": "bin/samba4-netbsd4le/smbd",
@@ -38,7 +38,7 @@
     },
     "service": {
       "path": "bin/service/service",
-      "sha256": "10bc520866d56f4e2c458707f7a80cea3583868bd893b0825e8586552eff6ff6"
+      "sha256": "572b59dde6c3115c48a9bbdf343468dd67c3c5fe7de57d57254023610c157fa7"
     },
     "service-netbsd4le": {
       "path": "bin/service-netbsd4le/service",

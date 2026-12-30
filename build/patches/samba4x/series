@@ -237,7 +237,7 @@
 # pread and pwrite).
 0053-aio-fork-single-request-path.patch|one request path for pread, pwrite and fsync
 # aio_fork:max_children bounds each tree connection's helpers (0 keeps
-# upstream's no limit). Requests wait in a short FIFO for a free helper and are
+# upstream's no limit). Requests wait in a FIFO for a free helper and are
 # dispatched oldest first; past the FIFO bound a read or write runs in the
 # client's own smbd, which slows that client instead of failing its I/O. An
 # fsync, which can take long, queues past the bound. A fork() that fails counts
@@ -502,17 +502,6 @@
 # timeout setting unless the grant matches its request, and never uses the
 # grant to decide a reconnect.
 0024-durable-open-live-retry.patch|defer live durable-open reconnects for up to 90 seconds
-# Upstream, as MS-SMB2 3.3.7.1 says, keeps a lost connection's durable open only
-# while its lease has handle caching. An open that shares nothing loses that as
-# soon as anyone else tries to open the file, although that open is refused, and
-# macOS cannot get it back for an O_EXLOCK file. Time Machine holds the "lock"
-# file of its sparsebundle so for the whole backup: looking at the share in
-# Finder meanwhile left the file closed when the connection dropped, macOS could
-# not reopen it, and gave up the whole mount. Keep a durable open that shares
-# nothing while it has read and write caching. Nothing else can have the file
-# open for data then, and once disconnected it is like any other: the next open
-# that conflicts drops it, and the reconnect is then refused.
-0091-durable-exclusive-open-without-handle-lease.patch|keep an exclusive durable open that lost only its handle lease
 # Workaround for a macOS bug: macOS sends each request through a kernel call
 # with a 5 s send timeout that reports success when the timeout cuts the send
 # short, so after the server's TCP window has stayed shut a WRITE can arrive
@@ -572,6 +561,20 @@
 # once more after any login was answered, or a check due just then ends it before
 # its tree connect is read.
 0074-smbd-session-close-previous-timeout.patch|keep a login waiting for the previous session as long as its client does
+# macOS cannot open a file again that it opened with O_EXLOCK or O_SHLOCK: if
+# such an open does not survive a lost connection, the file is lost, and on a
+# Time Machine mount the whole reconnect with it. Time Machine holds a
+# sparsebundle's "lock" file open so for the whole backup. MS-SMB2 3.3.7.1, and
+# so upstream, lets a durable open survive only while its lease has handle
+# caching, and that goes as soon as another client's open of the file is
+# refused; one attempt to read it is enough. Let an open with write caching
+# survive as well. Only such a refusal leaves an open with that alone, and it
+# shows that no other client has the file's data open: every open granted to
+# one breaks it first, unless it is for attributes only, and a rename or delete
+# needs more. As with handle caching, the next open of the data takes the file
+# from an open whose client is gone, whose reconnect is then refused. An open
+# left with read caching only is still closed.
+0090-durable-keep-open-with-write-caching.patch|keep a lost connection's durable open while it has write caching
 # macOS fails a request 120 seconds after sending it, or after the last
 # STATUS_PENDING it got for it. Upstream sends one, 500 microseconds in, so a
 # READ, WRITE or FLUSH that a stalled disk held for longer failed on the Mac
@@ -582,7 +585,22 @@
 # the AAPL extension (the flag 0045 adds), since MS-SMB2 does not say what a
 # second one does. No help when smbd itself waits for the disk, as in an open or
 # a close: it sends nothing then.
-0090-smbd-repeat-interim-response.patch|tell a Mac again every 30 seconds that a slow read, write or flush still runs
+0091-smbd-repeat-interim-response.patch|tell a Mac again every 30 seconds that a slow read, write or flush still runs
+# Past 16 waiting requests aio_fork (0031) ran the next read or write in the
+# client's own smbd. On a disk that is stuck that smbd then answers nothing,
+# not even an ECHO or 0091's STATUS_PENDINGs, and macOS gives up on a server it
+# has not heard from for 45 seconds: Time Machine backups ended so, 45 seconds
+# after the saturation was logged. Queue what a Mac can have waiting instead,
+# bounded by size (20 MiB), and bound that: smb.conf sets "smb2 max credits" to
+# 256, which is 16 MiB, and a Mac's read or write returns its credits with the
+# final reply, not with the STATUS_PENDING as upstream does, so that they count
+# what waits. macOS stops sending at that limit and waits as long as it takes,
+# except that one with no credit left for 60 seconds reconnects: grant one more
+# every 20 seconds at most. What waits takes no more memory than 16 requests of
+# macOS's 1 MiB did. Other clients get their credits as before, and past the
+# 20 MiB still run in smbd. Not solved: smbd itself waiting for the disk in an
+# open, close or rename.
+0092-aio-fork-keep-answering.patch|queue what a Mac can have waiting instead of running it in smbd
 
 # 7. Apple firmware coexistence.
 # Samba shares the disks with Apple's own servers and follows the firmware's

@@ -159,6 +159,12 @@ int tc_samba_render(FILE *file, const struct tc_runtime_config *config,
         fputs("    aio read size = 1\n    aio write size = 1\n", file);
     else
         fputs("    aio read size = 0\n    aio write size = 0\n", file);
+    /* How much a client may have waiting: 256 credits of 64 KiB, 16 MiB. smbd
+     * holds the data of what waits for the disk, and a Mac sends more than
+     * smbd can hold when the disk is stuck; smbd must still answer it then
+     * (patch 0092). Samba's default is 8192, 512 MiB. macOS writes and reads
+     * a file 8 MiB at a time and wants 2 MiB of credits beside that. */
+    fputs("    smb2 max credits = 256\n", file);
     /* Eight active backup clients need connection slots for replacements while
      * their old smbds drain during durable reconnect. This counts connection
      * children, not Macs or aio_fork helpers. */
