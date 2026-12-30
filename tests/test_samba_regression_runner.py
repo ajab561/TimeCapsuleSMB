@@ -8,6 +8,7 @@ import time
 import pytest
 
 from tests.samba import run
+from tests.samba.stall_clients import SMB_CONF
 
 
 @pytest.mark.parametrize("status", [0, 1, 2, 86, 90])
@@ -224,17 +225,6 @@ def test_staged_targets_compile_current_fixtures_and_preserve_existing_rules(tmp
     (smbd / "smb2_server.c").write_text("static int before;\n" + length + "\n\nstatic int between;\n\n"
                                         + repeats + "\n\nstatic void between_too(void)\n{\n}\n\n"
                                         + short_write + "\n\nstatic void after(void)\n{\n}\n")
-    # 0074's limit sits above the state and callback; the prototype is not cut.
-    setup_state = "struct smbd_smb2_session_setup_state {\n\tuint64_t id;\n};"
-    previous = ("static void smbd_smb2_session_setup_previous_done(struct tevent_req *subreq)\n{\n"
-                "\tif (1) {\n\t\treturn;\n\t}\n}")
-    (smbd / "smb2_sesssetup.c").write_text(
-        "#define TC_CLOSE_PREVIOUS_SECONDS 105\n\n" + setup_state
-        + "\n\nstatic void smbd_smb2_session_setup_previous_done(struct tevent_req *subreq);\n\n"
-        + previous + "\n\nstatic void after(void)\n{\n}\n")
-    deadtime = "static bool deadtime_fn(const struct timeval *now, void *private_data)\n{\n\treturn true;\n}"
-    with (smbd / "smb2_process.c").open("a") as stream:
-        stream.write("\n\n" + deadtime + "\n\nstatic void after(void)\n{\n}\n")
     create_state = "struct smbd_smb2_create_state {\n\tbool tc_live_reconnect;\n};"
     interim = ("#define TC_LIVE_RECONNECT_INTERIM_USEC (30 * 1000 * 1000)\n\n"
                "static uint32_t tc_create_interim_usec(struct tevent_req *req)\n{\n\treturn 500;\n}")
@@ -244,13 +234,25 @@ def test_staged_targets_compile_current_fixtures_and_preserve_existing_rules(tmp
     disconnect = ("struct durable_disconnect_state {\n\tNTSTATUS status;\n};\n\n"
                   "static void default_durable_disconnect_fn(struct share_mode_lock *lck)\n{\n\tif (1) {\n\t\treturn;\n\t}\n}")
     (smbd / "durable.c").write_text("static int before;\n\n" + disconnect + "\n\nstatic void after(void)\n{\n}\n")
+    # 0074's wait runs from its tick length to the answer, whose prototype comes
+    # first; the state it keeps sits far above, before the unrelated send.
+    login_state = ("struct smbd_smb2_session_setup_state {\n\tunsigned previous_ticks;\n};\n\n"
+                   "static void smbd_smb2_session_setup_auth_return(struct tevent_req *req);\n\n")
+    login_wait = ("#define TC_PREVIOUS_TICK_SECONDS 50\n\nstatic void tick(void)\n{\n}\n\n"
+                  "static void smbd_smb2_session_setup_auth_return(struct tevent_req *req)\n{\n"
+                  "\tif (req) {\n\t\treturn;\n\t}\n}")
+    (smbd / "smb2_sesssetup.c").write_text(
+        "static int before;\n\n" + login_state
+        + "static struct tevent_req *smbd_smb2_session_setup_send(void)\n{\n}\n\n"
+        + login_wait + "\n\nstatic void after(void)\n{\n}\n")
+    idle_check = "static bool deadtime_fn(void)\n{\n\tif (1) {\n\t\treturn false;\n\t}\n\treturn true;\n}"
+    with (smbd / "smb2_process.c").open("a") as stream:
+        stream.write("\n" + idle_check + "\n\nstatic void after(void)\n{\n}\n")
     run.stage(tmp_path)
     run.stage(tmp_path)
+    assert (modules / "tc_login_wait.inc").read_text() == login_state + login_wait + "\n"
+    assert (modules / "tc_deadtime.inc").read_text() == idle_check + "\n"
     assert (modules / "tc_durable_disconnect.inc").read_text() == disconnect + "\n"
-    assert (modules / "tc_session_previous.inc").read_text() == "\n\n".join((
-        "#define TC_CLOSE_PREVIOUS_SECONDS 105", setup_state,
-        "static void smbd_smb2_session_setup_auth_return(struct tevent_req *req);", previous)) + "\n"
-    assert (modules / "tc_deadtime.inc").read_text() == deadtime + "\n"
     assert (modules / "tc_create_interim.inc").read_text() == create_state + "\n\n" + interim + "\n"
     assert (modules / "tc_short_write.inc").read_text() == (length + "\n\n" + short_write + "\n\n"
                                                               + repeats + "\n")
@@ -657,6 +659,55 @@ def test_the_stock_cli_starts_from_an_empty_tree(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["run.py", "stock", "--work", str(work), "--jobs", "4"])
     run.main()
     assert builds == [("url", "ref", False, 4, "1")]
+
+
+def test_the_smbd_build_has_every_patch_and_the_device_modules_linked_in(tmp_path, monkeypatch):
+    runs = RecordedRuns(monkeypatch)
+    flagged = []
+    monkeypatch.setattr(run, "host_flags", lambda source: flagged.append((source, len(runs.commands))))
+    source = tmp_path / "source"
+
+    built = run.build_smbd("url", "ref", source, 3, {})
+
+    [series] = runs.indexes("patch_apply_series")
+    [configure] = runs.indexes("./configure")
+    [build] = runs.indexes("waf")
+    assert runs.indexes("git clone") == [0] and 0 < series < configure < build
+    # The flags go into what configure wrote, before anything is compiled.
+    assert flagged == [(source, build)]
+    [static] = [word for word in runs.commands[configure] if word.startswith("--with-static-modules=")]
+    # What stall_clients.py's smb.conf loads must be in the binary.
+    served = {f"vfs_{name}" for line in SMB_CONF.splitlines() if line.strip().startswith("vfs objects =")
+              for name in line.partition("=")[2].split()}
+    assert served and served <= set(static.partition("=")[2].split(","))
+    [target] = [word.partition("=")[2] for word in runs.commands[build] if word.startswith("--targets=")]
+    assert built == source / "bin/default/source3" / target
+
+
+def test_the_smbd_cli_leaves_the_binary_in_its_new_work_directory(tmp_path, monkeypatch):
+    def build(url, ref, source, jobs, env):
+        assert (url, ref, jobs, env["PYTHONHASHSEED"]) == ("url", "ref", 4, "1")
+        source.mkdir()
+        (source / "smbd").write_bytes(b"built")
+        return source / "smbd"
+
+    monkeypatch.setattr(run, "samba_source", lambda: ("url", "ref"))
+    monkeypatch.setattr(run, "build_smbd", build)
+    work = tmp_path / "work"
+    monkeypatch.setattr(sys, "argv", ["run.py", "smbd", "--work", str(work), "--jobs", "4"])
+    run.main()
+    assert (work / "smbd").read_bytes() == b"built"
+
+    # An old tree would mix with this one.
+    with pytest.raises(FileExistsError):
+        run.main()
+
+
+def test_the_smbd_build_stops_when_the_series_does_not_apply(tmp_path, monkeypatch):
+    runs = RecordedRuns(monkeypatch, fail_on="patch_apply_series")
+    with pytest.raises(subprocess.CalledProcessError):
+        run.build_smbd("url", "ref", tmp_path / "source", 3, {})
+    assert not runs.indexes("./configure")
 
 
 def test_check_stock_sections_refuses_one_that_needs_a_later_patch(tmp_path):
