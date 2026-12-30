@@ -446,6 +446,60 @@ static void test_fsync_past_bound(struct vfs_handle_struct *h)
 }
 
 /*
+ * What a Mac can have waiting, 256 credits of 64 KiB and a few spare ones (patch
+ * 0092), must fit in the FIFO in requests of any size: while the disk is
+ * stuck, one request run in this process ends the Mac's backup. More than that
+ * is bounded by size, and the count of waiting bytes follows every way a
+ * request leaves the FIFO.
+ */
+static void test_queue_bytes(struct vfs_handle_struct *h)
+{
+	static const size_t sizes[] = { 64 * 1024, 1024 * 1024 };
+	const size_t mac = (256 + 30) * 64 * 1024;
+	struct tevent_req *requests[AIO_FORK_MAX_PENDING];
+	char *data = calloc(1, 1024 * 1024);
+	struct aio_child_list *list = NULL;
+	size_t s, n, i, waiting;
+
+	CHECK(data != NULL);
+	for (s = 0; s < ARRAY_SIZE(sizes); s++) {
+		n = 0;
+		for (waiting = 0; waiting < mac; waiting += sizes[s]) {
+			CHECK(n < ARRAY_SIZE(requests));
+			requests[n++] = submit(h, data, sizes[s], 0, PWRITE_CMD);
+		}
+		list = pool(h);
+		/* The first runs in the helper. */
+		CHECK(list->num_pending == n - 1 && !list->saturated);
+		CHECK(list->pending_bytes == (n - 1) * sizes[s]);
+		CHECK(list->pending_bytes <= AIO_FORK_MAX_PENDING_BYTES);
+		TALLOC_FREE(requests[n - 1]);
+		n -= 1;
+		CHECK(list->pending_bytes == (n - 1) * sizes[s]);
+		for (i = 0; i < n; i++) {
+			finish(requests[i], sizes[s], 0);
+		}
+		CHECK(list->num_pending == 0 && list->pending_bytes == 0);
+		CHECK(!list->saturated);
+	}
+	/* Up to the bound they wait; the next one runs here. An fsync waits. */
+	n = 0;
+	do {
+		CHECK(n < ARRAY_SIZE(requests));
+		requests[n] = submit(h, data, 1024 * 1024, 0, PWRITE_CMD);
+	} while (request_state(requests[n++])->queued || n == 1);
+	CHECK(list->saturated && !tevent_req_is_in_progress(requests[n - 1]));
+	CHECK(list->pending_bytes == AIO_FORK_MAX_PENDING_BYTES);
+	requests[n++] = submit(h, NULL, 0, 0, FSYNC_CMD);
+	CHECK(request_state(requests[n - 1])->queued);
+	for (i = 0; i < n; i++) {
+		finish(requests[i], i == n - 1 ? 0 : 1024 * 1024, 0);
+	}
+	CHECK(list->pending_bytes == 0 && !list->saturated && worker_count == 1);
+	free(data);
+}
+
+/*
  * smbd's teardown frees every outstanding request in turn (close.c's
  * assert_no_pending_aio), then the tree connection and with it the helpers
  * (main frees h). Nothing may be forked, dispatched or completed while the
@@ -830,6 +884,7 @@ int main(int argc, char **argv)
 	else if (!strcmp(argv[1], "cleanup")) test_cleanup(h);
 	else if (!strcmp(argv[1], "full_buffer") || !strcmp(argv[1], "over_buffer")) test_sizes(h, argv[1]);
 	else if (!strcmp(argv[1], "fsync_past_bound")) test_fsync_past_bound(h);
+	else if (!strcmp(argv[1], "queue_bytes")) test_queue_bytes(h);
 	else if (!strcmp(argv[1], "exit_frames")) test_exit_frames(false);
 	else if (!strcmp(argv[1], "exit_frames_debug")) test_exit_frames(true);
 	else if (!strcmp(argv[1], "data_page_writes")) test_data_page_writes();

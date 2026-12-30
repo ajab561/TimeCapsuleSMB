@@ -567,7 +567,14 @@ checks.
 READ, WRITE and FLUSH, nobody else's), how long, and that several fit into the
 120 s macOS waits after each. To see them on the wire, stop smbd's aio_fork
 helpers (`kill -STOP`) during a WRITE from a client that sent AAPL: one every
-30 s, each granting 0 credits, and the WRITE succeeds after `kill -CONT`.
+30 s, granting no credits but a spare one at most every 20 s, and the WRITE
+succeeds after `kill -CONT` and returns its credits then.
+
+`held_credits` is patch 0092's: a Mac's reads and writes return their credits
+with the final reply, so that what waits stops at `smb2 max credits`, whatever
+size each is; all of them come back, and no other client or request is treated
+so. `tc_aio_fork_test`'s `queue_bytes` checks that aio_fork's queue holds all a
+Mac can have waiting and is bounded by size past that.
 
 The `short-write` cases of `durable_device.py` build what macOS sends;
 `cut_device.py` makes a real Mac send it. It mounts the share through a proxy on the Mac's

@@ -1,0 +1,230 @@
+diff --git a/docs-xml/manpages/vfs_aio_fork.8.xml b/docs-xml/manpages/vfs_aio_fork.8.xml
+--- a/docs-xml/manpages/vfs_aio_fork.8.xml
++++ b/docs-xml/manpages/vfs_aio_fork.8.xml
+@@ -64,7 +64,7 @@
+ 		<listitem>
+ 		<para>The most helper processes one tree connection uses.
+ 		With that many busy, requests wait for a free helper,
+-		oldest first; past a short queue a read or write runs
++		oldest first; past 512 of them, or 20 MiB, a read or write runs
+ 		synchronously in smbd itself, and an fsync keeps waiting.
+ 		If no helper can be forked, requests wait for a running one
+ 		the same way; with none left, a request runs in smbd.
+diff --git a/source3/modules/vfs_aio_fork.c b/source3/modules/vfs_aio_fork.c
+--- a/source3/modules/vfs_aio_fork.c
++++ b/source3/modules/vfs_aio_fork.c
+@@ -43,9 +43,13 @@
+ #endif
+ 
+ /*
+- * With aio_fork:max_children helpers busy, requests wait in a short FIFO.
+- * Past this bound a read or write runs synchronously in the client's own
+- * smbd, which slows that client down instead of failing its I/O. An fsync
++ * With aio_fork:max_children helpers busy, requests wait in a FIFO. Past
++ * either bound a read or write runs synchronously in the client's own
++ * smbd, which slows that client down instead of failing its I/O. But smbd then
++ * answers nothing, and on a disk that is stuck a Mac gives up after 45
++ * seconds. So the bounds are for memory, and out of a Mac's reach: smbd lets
++ * one have 256 credits of 64 KiB, 16 MiB, waiting (tc_holds_credits() in
++ * smb2_server.c), and a few spare ones. An fsync
+  * still queues: it can take long, and fsyncs are few. A fork() that fails
+  * counts like the limit while a helper runs; only with none left, and so
+  * nothing to wait for, does a request of any kind run in smbd.
+@@ -56,7 +60,8 @@
+  * leaves the helper busy until it replies; the reply is dropped and the helper
+  * reused, not killed (retired only if that reply read fails).
+  */
+-#define AIO_FORK_MAX_PENDING 16
++#define AIO_FORK_MAX_PENDING 512
++#define AIO_FORK_MAX_PENDING_BYTES (20 * 1024 * 1024)
+ 
+ /*
+  * Every helper gets one shared buffer of this size when it is forked, and
+@@ -187,6 +192,7 @@ struct aio_child_list {
+ 	unsigned int max_children;	/* 0: no limit */
+ 	unsigned int num_children;
+ 	unsigned int num_pending;
++	size_t pending_bytes;
+ 	bool saturated;		/* logged; cleared when the FIFO drains */
+ 	struct tevent_timer *cleanup_event;
+ 	struct tevent_immediate *schedule_im;	/* runs the FIFO: aio_fork_kick */
+@@ -597,6 +603,7 @@ static void aio_fork_unqueue(struct aio_fork_state *state)
+ 	}
+ 	DLIST_REMOVE(state->list->pending, state);
+ 	state->list->num_pending -= 1;
++	state->list->pending_bytes -= state->n;
+ 	state->queued = false;
+ 	if (state->list->num_pending == 0) {
+ 		state->list->saturated = false;
+@@ -856,12 +863,17 @@ static struct tevent_req *aio_fork_send(
+ 	}
+ 	state->list = list;
+ 
+-	if (list->num_pending >= AIO_FORK_MAX_PENDING && cmd != FSYNC_CMD) {
++	if ((list->num_pending >= AIO_FORK_MAX_PENDING ||
++	     list->pending_bytes + n > AIO_FORK_MAX_PENDING_BYTES) &&
++	    cmd != FSYNC_CMD)
++	{
+ 		if (!list->saturated) {
+ 			DBG_ERR("aio_fork saturated with %u children and %u "
+-				"pending requests; running reads and writes "
+-				"synchronously until the queue drains\n",
+-				list->num_children, list->num_pending);
++				"pending requests of %zu bytes; running reads "
++				"and writes synchronously until the queue "
++				"drains\n",
++				list->num_children, list->num_pending,
++				list->pending_bytes);
+ 			list->saturated = true;
+ 		}
+ 		aio_fork_run_sync(state);
+@@ -871,6 +883,7 @@ static struct tevent_req *aio_fork_send(
+ 	state->queued = true;
+ 	DLIST_ADD_END(list->pending, state);
+ 	list->num_pending += 1;
++	list->pending_bytes += n;
+ 	if (list->pending == state) {
+ 		/*
+ 		 * Nothing else waits: start this request now. Only this request
+diff --git a/source3/smbd/globals.h b/source3/smbd/globals.h
+--- a/source3/smbd/globals.h
++++ b/source3/smbd/globals.h
+@@ -632,6 +632,8 @@ struct smbd_smb2_request {
+ 	struct tevent_timer *async_te;
+ 	/* How often a further STATUS_PENDING was scheduled. */
+ 	uint8_t tc_interims;
++	/* The final reply grants the credits: the STATUS_PENDING had none. */
++	bool tc_credits_held;
+ 	bool compound_related;
+ 	NTSTATUS compound_create_err;
+ 
+diff --git a/source3/smbd/smb2_server.c b/source3/smbd/smb2_server.c
+--- a/source3/smbd/smb2_server.c
++++ b/source3/smbd/smb2_server.c
+@@ -931,7 +931,8 @@ static NTSTATUS smbd_smb2_request_validate(struct smbd_smb2_request *req)
+ 
+ static void smb2_set_operation_credit(struct smbXsrv_connection *xconn,
+ 				      const struct iovec *in_vector,
+-				      struct iovec *out_vector)
++				      struct iovec *out_vector,
++				      bool held)
+ {
+ 	const uint8_t *inhdr = (const uint8_t *)in_vector->iov_base;
+ 	uint8_t *outhdr = (uint8_t *)out_vector->iov_base;
+@@ -983,11 +984,13 @@ static void smb2_set_operation_credit(struct smbXsrv_connection *xconn,
+ 		return;
+ 	}
+ 
+-	if (out_flags & SMB2_HDR_FLAG_ASYNC) {
++	if ((out_flags & SMB2_HDR_FLAG_ASYNC) && !held) {
+ 		/*
+ 		 * In case we already send an async interim
+ 		 * response, we should not grant
+ 		 * credits on the final response.
++		 *
++		 * Unless that one held them back (tc_holds_credits()).
+ 		 */
+ 		credits_granted = 0;
+ 	} else {
+@@ -1091,7 +1094,10 @@ static void smb2_calculate_credits(const struct smbd_smb2_request *inreq,
+ 		struct iovec *outhdr_v = SMBD_SMB2_IDX_HDR_IOV(outreq,out,idx);
+ 		uint8_t *outhdr = (uint8_t *)outhdr_v->iov_base;
+ 
+-		smb2_set_operation_credit(outreq->xconn, inhdr_v, outhdr_v);
++		/* Only the last request in a compound can have gone async. */
++		smb2_set_operation_credit(outreq->xconn, inhdr_v, outhdr_v,
++			inreq->tc_credits_held &&
++			idx + SMBD_SMB2_NUM_IOV_PER_REQ >= count);
+ 
+ 		/* To match Windows, count up what we
+ 		   just granted. */
+@@ -2364,6 +2370,51 @@ static void tc_interim_log(const char *opcode, uint64_t mid, unsigned repeated)
+ 		"client was told to keep waiting\n", opcode, mid);
+ }
+ 
++/*
++ * smbd holds the data of every read and write that waits for the disk, on a
++ * device with 256 MB or less. Upstream's STATUS_PENDING returns the credits of
++ * such a request at once, so they do not limit how many wait: a Mac sends on
++ * until smbd has no room, and once vfs_aio_fork ran the next write in smbd
++ * itself, smbd answered nothing while the disk was stuck. macOS gives up on a
++ * server it has not heard from for 45 seconds (SMB_RESP_TIMO_W_LEASING), and a
++ * Time Machine backup ended. So let the final reply of a Mac's read or write
++ * return its credits: what waits then never exceeds "smb2 max credits" times
++ * 64 KiB.
++ *
++ * macOS stops sending when the message IDs since its oldest unanswered request
++ * outnumber the credits it has left, and waits there for as long as it takes.
++ * But one that has no credit at all for 60 seconds reconnects
++ * (smb2_rq_credit_decrement()), so give it one more now and then.
++ *
++ * Upstream and Windows return them in the STATUS_PENDING. macOS adds up those of
++ * every response, that one's and the final one's (smb_iod_recvall(),
++ * smb2_rq_credit_preprocess_reply()). Other clients keep upstream's way.
++ */
++#define TC_SPARE_CREDIT_SECS 20
++
++static bool tc_holds_credits(uint16_t opcode, bool aapl_client)
++{
++	return aapl_client &&
++	       (opcode == SMB2_OP_READ || opcode == SMB2_OP_WRITE);
++}
++
++/* The credits for a repeated STATUS_PENDING whose request's are held. */
++static uint16_t tc_spare_credit(struct smbXsrv_connection *xconn, time_t now)
++{
++	static time_t last;
++
++	if (last != 0 && now - last < TC_SPARE_CREDIT_SECS) {
++		return 0;
++	}
++	if (xconn->smb2.credits.seq_range >= xconn->smb2.credits.max) {
++		return 0;
++	}
++	last = now;
++	xconn->smb2.credits.granted += 1;
++	xconn->smb2.credits.seq_range += 1;
++	return 1;
++}
++
+ static bool tc_desync_closing(void);
+ 
+ static void smbd_smb2_request_pending_timer(struct tevent_context *ev,
+@@ -2507,12 +2558,23 @@ static void smbd_smb2_request_pending_timer(struct tevent_context *ev,
+ 		return;
+ 	}
+ 
+-	/* Ensure we correctly go through crediting. Grant
+-	   the credits now, and zero credits on the final
+-	   response. */
+-	smb2_set_operation_credit(req->xconn,
++	if (req->tc_interims == 0) {
++		req->tc_credits_held = tc_holds_credits(
++			SVAL(inhdr, SMB2_HDR_OPCODE),
++			req->sconn->client_resolves_symlinks);
++	}
++	if (req->tc_credits_held) {
++		SSVAL(hdr, SMB2_HDR_CREDIT, req->tc_interims == 0 ? 0 :
++		      tc_spare_credit(xconn, time_mono(NULL)));
++	} else {
++		/* Ensure we correctly go through crediting. Grant
++		   the credits now, and zero credits on the final
++		   response. */
++		smb2_set_operation_credit(req->xconn,
+ 			SMBD_SMB2_IN_HDR_IOV(req),
+-			&state->vector[1+SMBD_SMB2_HDR_IOV_OFS]);
++			&state->vector[1+SMBD_SMB2_HDR_IOV_OFS],
++			false);
++	}
+ 
+ 	/*
+ 	 * We add SMB2_HDR_FLAG_ASYNC after smb2_set_operation_credit()
+@@ -2567,7 +2629,7 @@ static void smbd_smb2_request_pending_timer(struct tevent_context *ev,
+ 	}
+ 	/*
+ 	 * outhdr now has SMB2_HDR_FLAG_ASYNC, so the next one grants no
+-	 * credits. The reply frees the timer. Without memory for it the
++	 * credits, or a spare one. The reply frees the timer. Without memory for it the
+ 	 * client waits as long as upstream's one interim response makes it.
+ 	 */
+ 	req->tc_interims += 1;
