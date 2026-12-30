@@ -1,7 +1,7 @@
 diff --git a/source3/smbd/globals.h b/source3/smbd/globals.h
 --- a/source3/smbd/globals.h
 +++ b/source3/smbd/globals.h
-@@ -629,6 +629,8 @@ struct smbd_smb2_request {
+@@ -630,6 +630,8 @@ struct smbd_smb2_request {
  	/* Should we encrypt? */
  	bool do_encryption;
  	struct tevent_timer *async_te;
@@ -13,7 +13,7 @@ diff --git a/source3/smbd/globals.h b/source3/smbd/globals.h
 diff --git a/source3/smbd/smb2_server.c b/source3/smbd/smb2_server.c
 --- a/source3/smbd/smb2_server.c
 +++ b/source3/smbd/smb2_server.c
-@@ -2306,6 +2306,60 @@ static NTSTATUS smb2_get_new_nonce(struct smbXsrv_session *session,
+@@ -2312,6 +2312,60 @@ static NTSTATUS smb2_get_new_nonce(struct smbXsrv_session *session,
  	return NT_STATUS_OK;
  }
  
@@ -74,7 +74,7 @@ diff --git a/source3/smbd/smb2_server.c b/source3/smbd/smb2_server.c
  static void smbd_smb2_request_pending_timer(struct tevent_context *ev,
  					    struct tevent_timer *te,
  					    struct timeval current_time,
-@@ -2330,6 +2384,11 @@ static void smbd_smb2_request_pending_timer(struct tevent_context *ev,
+@@ -2336,6 +2390,11 @@ static void smbd_smb2_request_pending_timer(struct tevent_context *ev,
  
  	TALLOC_FREE(req->async_te);
  
@@ -86,7 +86,7 @@ diff --git a/source3/smbd/smb2_server.c b/source3/smbd/smb2_server.c
  	/* Ensure our final reply matches the interim one. */
  	inhdr = SMBD_SMB2_IN_HDR_PTR(req);
  	outhdr = SMBD_SMB2_OUT_HDR_PTR(req);
-@@ -2492,6 +2551,23 @@ static void smbd_smb2_request_pending_timer(struct tevent_context *ev,
+@@ -2498,6 +2557,23 @@ static void smbd_smb2_request_pending_timer(struct tevent_context *ev,
  						 nt_errstr(status));
  		return;
  	}
@@ -109,8 +109,8 @@ diff --git a/source3/smbd/smb2_server.c b/source3/smbd/smb2_server.c
 +		smbd_smb2_request_pending_timer, req);
  }
  
- static NTSTATUS smbd_smb2_request_process_cancel(struct smbd_smb2_request *req)
-@@ -5414,6 +5490,11 @@ static NTSTATUS smbd_smb2_io_handler(struct smbXsrv_connection *xconn,
+ /*
+@@ -5429,6 +5505,11 @@ static NTSTATUS smbd_smb2_io_handler(struct smbXsrv_connection *xconn,
  				     uint16_t fde_flags);
  
  /* smbd wrote a reply to the socket. */
