@@ -2,7 +2,7 @@
  * smbd: the runner extracts them from the patched smb2_server.c. A short
  * WRITE is built the way macOS sends one, its data cut off with the next
  * requests behind it; a correct client's WRITE must never be taken for one.
- * Also which requests patch 0090 repeats STATUS_PENDING for. */
+ * Also which requests patch 0091 repeats STATUS_PENDING for. */
 #include "includes.h"
 #include "smbd/smbd.h"
 #include "smbd/globals.h"

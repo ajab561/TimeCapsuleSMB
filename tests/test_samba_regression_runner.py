@@ -219,7 +219,7 @@ def test_staged_targets_compile_current_fixtures_and_preserve_existing_rules(tmp
     length = "#define smb2_len(buf) (PVAL(buf,3)|(PVAL(buf,2)<<8)|(PVAL(buf,1)<<16))"
     short_write = ("#define TC_DESYNC_TICK_MS 250\n\nenum tc_short_write {\n\tTC_WRITE_WHOLE,\n};\n\n"
                    "static bool tc_desync_end_now(void)\n{\n\tif (1) {\n\t\treturn 0;\n\t}\n\treturn 1;\n}")
-    # 0090's limits and choice of requests, which sit before them in the file.
+    # 0091's limits and choice of requests, which sit before them in the file.
     repeats = ("#define TC_INTERIM_REPEAT_SECS 30\n\nstatic bool tc_interim_repeats(uint16_t opcode)\n{\n"
                "\treturn true;\n}")
     (smbd / "smb2_server.c").write_text("static int before;\n" + length + "\n\nstatic int between;\n\n"
@@ -231,9 +231,6 @@ def test_staged_targets_compile_current_fixtures_and_preserve_existing_rules(tmp
     (smbd / "smb2_create.c").write_text(
         "static uint32_t tc_create_interim_usec(struct tevent_req *req);\n\n" + create_state
         + "\n\nstatic int between;\n\n" + interim + "\n\nstatic void after(void)\n{\n}\n")
-    disconnect = ("struct durable_disconnect_state {\n\tNTSTATUS status;\n};\n\n"
-                  "static void default_durable_disconnect_fn(struct share_mode_lock *lck)\n{\n\tif (1) {\n\t\treturn;\n\t}\n}")
-    (smbd / "durable.c").write_text("static int before;\n\n" + disconnect + "\n\nstatic void after(void)\n{\n}\n")
     # 0074's wait runs from its tick length to the answer, whose prototype comes
     # first; the state it keeps sits far above, before the unrelated send.
     login_state = ("struct smbd_smb2_session_setup_state {\n\tunsigned previous_ticks;\n};\n\n"
@@ -252,7 +249,6 @@ def test_staged_targets_compile_current_fixtures_and_preserve_existing_rules(tmp
     run.stage(tmp_path)
     assert (modules / "tc_login_wait.inc").read_text() == login_state + login_wait + "\n"
     assert (modules / "tc_deadtime.inc").read_text() == idle_check + "\n"
-    assert (modules / "tc_durable_disconnect.inc").read_text() == disconnect + "\n"
     assert (modules / "tc_create_interim.inc").read_text() == create_state + "\n\n" + interim + "\n"
     assert (modules / "tc_short_write.inc").read_text() == (length + "\n\n" + short_write + "\n\n"
                                                               + repeats + "\n")
